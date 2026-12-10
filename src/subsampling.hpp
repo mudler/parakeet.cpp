@@ -89,7 +89,7 @@ private:
     const ModelLoader& ml_;
     int conv_channels_;   // C
     int d_model_;         // out features
-    bool trim_extra_frame_ = true; // false: mel already trimmed to its valid length
+    bool trim_extra_frame_ = true; // false: every mel frame is valid (trimmed mel, or seq_len_plus_one)
     bool causal_ = false; // causal_downsampling: left-heavy conv padding (streaming)
 };
 

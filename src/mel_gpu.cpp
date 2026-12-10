@@ -62,17 +62,18 @@ void GpuMel::compute(const std::vector<float>& samples,
         for (int t = 0; t < S; ++t) x[t] = samples[t];
     }
 
-    const int seq_len = (S > 0) ? (S / hop_) : 0;
+    const int seq_len = k_.valid_frames(S);   // as MelFrontend
 
-    // ----- Center zero-pad (constant), then frame count (identical to MelFrontend) -----
+    // ----- Center pad (constant or reflect), then frame count (identical to MelFrontend) -----
     const int pad = n_fft_ / 2;
     const int padded_len = S + 2 * pad;
     const int n_frames = (padded_len >= n_fft_) ? (1 + (padded_len - n_fft_) / hop_) : 0;
     T = n_frames;
     n_mels = n_mels_;
 
-    std::vector<double> padded((size_t)padded_len, 0.0);
-    for (int j = 0; j < S; ++j) padded[pad + j] = x[j];
+    std::vector<double> padded;
+    k_.center_pad(x, padded);   // zeros, or reflect (pad_mode), as MelFrontend
+    assert((int)padded.size() == padded_len);
 
     feats.assign((size_t)n_mels_ * T, 0.0f);
     if (T == 0) {

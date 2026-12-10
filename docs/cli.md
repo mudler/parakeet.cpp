@@ -11,6 +11,11 @@ parakeet-cli transcribe --model m.gguf --input audio.wav
 # Force a decoder
 parakeet-cli transcribe --model m.gguf --input audio.wav --decoder ctc
 parakeet-cli transcribe --model m.gguf --input audio.wav --decoder tdt
+parakeet-cli transcribe --model m.gguf --input audio.wav --decoder rnnt   # alias of tdt (transducer head)
+
+# Multilingual models: --lang picks the language (nemotron: prompt locale;
+# IndicConformer: required language code, see docs/indicconformer.md)
+parakeet-cli transcribe --model indicconformer-600m-f16.gguf --input audio.wav --lang ta
 
 # Per-word timestamps + confidence: one line per word
 #   <start>-<end>  <word>  (<conf>)   (times in seconds)

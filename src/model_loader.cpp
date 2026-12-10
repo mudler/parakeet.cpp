@@ -83,6 +83,61 @@ static bool kv_bool(const KvView& v, const char* k, bool d=false){ gguf_context*
 static std::string kv_str(const KvView& v, const char* k, const char* d=""){ gguf_context* g=v.g;
     int64_t id = v.find(k); return id<0 ? std::string(d) : std::string(gguf_get_val_str(g,id));
 }
+int MultiLangCfg::resolve_index_or_throw(const std::string& target_lang) const {
+    const std::string lang = target_lang.empty() ? default_lang : target_lang;
+    const int idx = lang.empty() ? -1 : index_of(lang);
+    if (idx < 0) {
+        std::string all;
+        for (size_t i = 0; i < languages.size(); ++i) all += (i ? ", " : "") + languages[i];
+        throw std::runtime_error(lang.empty()
+            ? "parakeet: this multilingual model needs a language (target_lang / --lang): " + all
+            : "parakeet: unknown language '" + lang + "'. Valid: " + all);
+    }
+    return idx;
+}
+
+// parakeet.multilang.* (docs/indicconformer.md): languages, and per language the
+// vocab+1 global token ids it owns (last = the shared blank). The per-language
+// pieces are taken from the global parakeet.tokenizer.pieces.
+bool ModelLoader::parse_multilang(const KvView& kv){
+    MultiLangCfg& m = cfg_.multilang;
+    m.languages = kv_str_arr(kv, "parakeet.multilang.languages");
+    m.default_lang = kv_str(kv, "parakeet.multilang.default_lang", "");
+    m.vocab = cfg_.vocab_size;
+    const std::vector<int32_t> ids = kv_i32_arr(kv, "parakeet.multilang.token_ids");
+    const size_t L = m.languages.size(), per = (size_t)m.vocab + 1;
+    const size_t n_global = cfg_.tokenizer_pieces.size();
+    if (L == 0 || m.vocab == 0 || cfg_.blank_id != m.vocab || ids.size() != L * per) {
+        PK_LOG("invalid multilang GGUF: %zu languages, vocab %u, blank %u, %zu token ids",
+               L, (unsigned)m.vocab, (unsigned)cfg_.blank_id, ids.size());
+        return false;
+    }
+    m.token_ids.assign(L, {});
+    m.pieces.assign(L, {});
+    for (size_t l = 0; l < L; ++l) {
+        m.token_ids[l].assign(ids.begin() + (std::ptrdiff_t)(l * per), ids.begin() + (std::ptrdiff_t)((l + 1) * per));
+        if ((size_t)m.token_ids[l].back() != n_global) {
+            PK_LOG("invalid multilang GGUF: language %s does not end with the global blank", m.languages[l].c_str());
+            return false;
+        }
+        m.pieces[l].reserve(m.vocab);
+        for (uint32_t i = 0; i < m.vocab; ++i) {
+            const int32_t g = m.token_ids[l][i];
+            if (g < 0 || (size_t)g >= n_global) {
+                PK_LOG("invalid multilang GGUF: token id %d out of range", (int)g);
+                return false;
+            }
+            m.pieces[l].push_back(cfg_.tokenizer_pieces[(size_t)g]);
+        }
+    }
+    if (!m.default_lang.empty() && m.index_of(m.default_lang) < 0) {
+        PK_LOG("invalid multilang GGUF: default language '%s' is not listed", m.default_lang.c_str());
+        return false;
+    }
+    m.present = true;
+    return true;
+}
+
 ModelLoader::~ModelLoader(){
     // Free the weight buffer BEFORE the contexts. For the CPU path it is a
     // from_ptr buffer (free_buffer == NULL) that does NOT own its memory
@@ -455,11 +510,18 @@ bool ModelLoader::parse_config(const KvView& kv){
     cfg_.mag_power   = kv_f32(kv, "parakeet.preprocessor.mag_power", 2.0f);
     cfg_.normalize   = kv_str(kv, "parakeet.preprocessor.normalize", "per_feature");
     cfg_.log_zero_guard = kv_f32(kv, "parakeet.preprocessor.log_zero_guard", 0.0f);
+    cfg_.pad_mode    = kv_str(kv, "parakeet.preprocessor.pad_mode", "constant");
+    cfg_.seq_len_plus_one = kv_bool(kv, "parakeet.preprocessor.seq_len_plus_one", false);
+    if(cfg_.pad_mode != "constant" && cfg_.pad_mode != "reflect"){
+        PK_LOG("unsupported parakeet.preprocessor.pad_mode '%s' (constant|reflect)", cfg_.pad_mode.c_str());
+        return false;
+    }
     cfg_.pred_hidden = kv_u32(kv, "parakeet.decoder.pred_hidden");
     cfg_.pred_rnn_layers = kv_u32(kv, "parakeet.decoder.pred_rnn_layers");
     cfg_.joint_hidden = kv_u32(kv, "parakeet.joint.joint_hidden");
     cfg_.joint_activation = kv_str(kv, "parakeet.joint.activation");
     cfg_.max_symbols = kv_u32(kv, "parakeet.decoding.max_symbols", 10);
+    cfg_.pred_sos_id = kv_i32(kv, "parakeet.decoder.sos_id", -1);
     cfg_.vocab_size  = kv_u32(kv, "parakeet.vocab_size");
     cfg_.blank_id    = kv_u32(kv, "parakeet.blank_id");
     // diarization config (absent for ASR models → present=false)
@@ -503,6 +565,7 @@ bool ModelLoader::parse_config(const KvView& kv){
           cfg_.tokenizer_pieces.resize(n);
           for(size_t i=0;i<n;++i)
               cfg_.tokenizer_pieces[i] = gguf_get_arr_str(gguf_,id,i); } }
+    if(kv_bool(kv, "parakeet.multilang.present", false) && !parse_multilang(kv)) return false;
     // tensors
     const int64_t nt = gguf_get_n_tensors(gguf_);
     // (a bundle ctx holds only this component's tensors, named without the prefix)

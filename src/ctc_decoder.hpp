@@ -1,5 +1,6 @@
 #pragma once
 #include "model_loader.hpp"
+#include <cstdint>
 #include <vector>
 
 namespace pk {
@@ -18,7 +19,10 @@ namespace pk {
 //   bias   GGUF ne[] = [vocab+1]
 class CTCDecoder {
 public:
-    explicit CTCDecoder(const ModelLoader& ml);
+    // lang_index selects the language of a multi-softmax multilingual model
+    // (config().multilang): the head then outputs that language's vocab + 1
+    // classes (local ids, blank last). Ignored (and may be -1) otherwise.
+    explicit CTCDecoder(const ModelLoader& ml, int lang_index = -1);
 
     // enc:    row-major [d_model, T]  — enc[c*T + t]
     // logits: row-major [T, vocab+1] — logits[t*(vocab+1) + v]  (post-log_softmax)
@@ -29,6 +33,7 @@ private:
     const ModelLoader& ml_;
     int d_model_;
     int vocab_plus_1_;
+    std::vector<int32_t> rows_;   // multilingual: global head rows of the language
 };
 
 } // namespace pk

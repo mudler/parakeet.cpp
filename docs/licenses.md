@@ -31,6 +31,14 @@ script differ, so change both together.
 | `nvidia/parakeet_realtime_eou_120m-v1` | NVIDIA Open Model License | <https://www.nvidia.com/en-us/agreements/enterprise-software/nvidia-open-model-license/> | Licensed by NVIDIA Corporation under the NVIDIA Open Model License |
 | `snakers4/silero-vad` | MIT | <https://github.com/snakers4/silero-vad/blob/master/LICENSE> | Copyright (c) 2020-present Silero Team. Released under the MIT license |
 
+Models that can be converted here but are not published by this project (so
+not in the table above or in `publish_hf.py`):
+
+- `ai4bharat/indic-conformer-600m-multilingual`: MIT
+  (<https://huggingface.co/ai4bharat/indic-conformer-600m-multilingual>, gated
+  download). Convert with `scripts/convert_indicconformer_to_gguf.py`; see
+  [indicconformer.md](indicconformer.md).
+
 Notes:
 
 - The Moondream Ultra and Redux files are converted here, not trained. Credit

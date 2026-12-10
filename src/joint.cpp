@@ -5,11 +5,14 @@
 #include "ggml.h"
 #include <cassert>
 #include <cstring>
+#include <stdexcept>
+#include <string>
 #include <vector>
 
 namespace pk {
 
-Joint::Joint(const ModelLoader& ml) : ml_(ml) {
+Joint::Joint(const ModelLoader& ml, const std::string& out_prefix)
+    : ml_(ml), out_w_(out_prefix + ".weight"), out_b_(out_prefix + ".bias") {
     // Read joint_hidden from the enc weight shape: ne[1] (ggml) = joint_hidden.
     ggml_tensor* ew = ml.tensor("joint.enc.weight");
     assert(ew && "missing joint.enc.weight");
@@ -28,8 +31,13 @@ Joint::Joint(const ModelLoader& ml) : ml_(ml) {
     // Sanity-check the output projection shape (joint_net.2 is kept f32 by the
     // converter; enc/pred projections are quantization-allowlisted and may be
     // f16/q8_0 — ggml_mul_mat dequantizes those on the fly in the graphs below).
-    ggml_tensor* wout = ml.tensor("joint.joint_net.2.weight");
-    assert(wout && "missing joint.joint_net.2.weight");
+    ggml_tensor* wout = ml.tensor(out_w_);
+    // A real check (Release builds drop asserts): a multilingual multi-softmax
+    // GGUF has only per-language heads, so a caller that is not language-aware
+    // (e.g. a streaming session) must fail cleanly here.
+    if (!wout)
+        throw std::runtime_error("parakeet: joint output '" + out_w_ + "' not found" +
+            (ml.config().multilang.present ? " (multilingual model: offline transcription with a language only)" : ""));
     assert((int)wout->ne[0] == joint_hidden_ && (int)wout->ne[1] == V_plus_ &&
            "joint_net.2 weight shape mismatch");
     (void)wout;
@@ -95,9 +103,9 @@ void Joint::step_logits(const float* enc_proj_t,
             // f = ReLU(enc_proj + pred_proj)
             ggml_tensor* f = ggml_relu(ctx, ggml_add(ctx, ep, pp)); // [H]
             // logits = joint_net.2.weight·f + joint_net.2.bias (H->V). Weight ne=[H,V].
-            ggml_tensor* Wo = pk::clone_weight(ctx, ml_, "joint.joint_net.2.weight");
+            ggml_tensor* Wo = pk::clone_weight(ctx, ml_, out_w_.c_str());
             ggml_tensor* y  = ggml_mul_mat(ctx, Wo, f);             // [V]
-            ggml_tensor* bo = pk::clone_weight(ctx, ml_, "joint.joint_net.2.bias");
+            ggml_tensor* bo = pk::clone_weight(ctx, ml_, out_b_.c_str());
             y = ggml_add(ctx, y, bo);
             return y;                                               // [V_plus]
         }, logits);
@@ -136,9 +144,9 @@ void Joint::step_logits_batch(const float* enc_proj_gathered,
             // f = ReLU(enc_proj + pred_proj)
             ggml_tensor* f = ggml_relu(ctx, ggml_add(ctx, ep, pp)); // [H, N]
             // logits = joint_net.2.weight·f + joint_net.2.bias (H->V). Weight ne=[H,V].
-            ggml_tensor* Wo = pk::clone_weight(ctx, ml_, "joint.joint_net.2.weight");
+            ggml_tensor* Wo = pk::clone_weight(ctx, ml_, out_w_.c_str());
             ggml_tensor* y  = pk::mul_mat_cols_exact(ctx, Wo, f);             // [V, N]
-            ggml_tensor* bo = pk::clone_weight(ctx, ml_, "joint.joint_net.2.bias");
+            ggml_tensor* bo = pk::clone_weight(ctx, ml_, out_b_.c_str());
             y = ggml_add(ctx, y, bo);                               // bo [V] broadcasts over N
             return y;                                               // [V_plus, N]
         }, logits);

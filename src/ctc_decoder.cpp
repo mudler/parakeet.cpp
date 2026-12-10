@@ -26,9 +26,16 @@ ggml_tensor* ctc_head_tensor(const ModelLoader& ml, const char* suffix) {
 }
 }  // namespace
 
-CTCDecoder::CTCDecoder(const ModelLoader& ml) : ml_(ml) {
+CTCDecoder::CTCDecoder(const ModelLoader& ml, int lang_index) : ml_(ml) {
     d_model_     = (int)ml.config().d_model;
     vocab_plus_1_ = (int)ml.config().vocab_size + 1;
+    const MultiLangCfg& mlc = ml.config().multilang;
+    if (mlc.present) {
+        if (lang_index < 0 || lang_index >= (int)mlc.token_ids.size())
+            throw std::runtime_error("parakeet: CTC head of a multilingual model needs a language");
+        rows_ = mlc.token_ids[(size_t)lang_index];   // vocab + 1 global rows, blank last
+        vocab_plus_1_ = (int)rows_.size();
+    }
 }
 
 void CTCDecoder::forward(const std::vector<float>& enc, int d_model, int T,
@@ -75,7 +82,8 @@ void CTCDecoder::forward(const std::vector<float>& enc, int d_model, int T,
             // from ensure_weights_realized, so the gallocr treats it as already
             // allocated and never copies it — works for CPU and device buffers).
             // Reshape from [ne0=1, ne1=d_model, ne2=V] to [ne0=d_model, ne1=V].
-            ggml_tensor* W = ggml_reshape_2d(ctx, w3, d_model, V);
+            const int V_head = rows_.empty() ? V : (int)w3->ne[2];
+            ggml_tensor* W = ggml_reshape_2d(ctx, w3, d_model, V_head);
             // W: ne[0]=d_model (fastest), ne[1]=V ✓
 
             // ---- Bias: [V] ----
@@ -83,6 +91,18 @@ void CTCDecoder::forward(const std::vector<float>& enc, int d_model, int T,
             ggml_tensor* bsrc = ctc_head_tensor(ml, "bias");
             assert(bsrc->type == GGML_TYPE_F32);
             ggml_tensor* b = bsrc;
+
+            // Multilingual: keep only this language's rows (vocab tokens + the
+            // shared blank) of the global head, so the log-softmax below runs
+            // over the language's own classes, as the reference does.
+            if (!rows_.empty()) {
+                int64_t r_ne[1] = { (int64_t)rows_.size() };
+                ggml_tensor* idx = pk::graph_input_tensor(ctx, GGML_TYPE_I32, 1, r_ne,
+                                       rows_.data(), rows_.size() * sizeof(int32_t));
+                W = ggml_get_rows(ctx, W, idx);                            // [d_model, V]
+                b = ggml_reshape_1d(ctx,
+                        ggml_get_rows(ctx, ggml_reshape_2d(ctx, bsrc, 1, V_head), idx), V);
+            }
 
             // ---- Linear: ggml_mul_mat(W, xt) ----
             // ggml_mul_mat(A, B): A[ne0(A), ne1(A)], B[ne0(B), ne1(B)]

@@ -154,8 +154,11 @@ char* parakeet_capi_transcribe_pcm(parakeet_ctx* ctx, const float* samples,
 
 // Like parakeet_capi_transcribe_path but selects the language prompt for
 // multilingual (nemotron) models. `target_lang` is a locale string (e.g. "en",
-// "de", "auto"); NULL or "" uses the model's default ("auto"). Ignored by
-// non-prompt models. On an unknown locale (for a prompt model) returns NULL and
+// "de", "auto"); NULL or "" uses the model's default ("auto"). For a
+// multilingual multi-softmax model (IndicConformer) it is a language code
+// ("ta", "hi", ...) and selects that language's output head; such a model has
+// no default unless converted with one, so NULL / "" is then an error. Ignored
+// by single-language models. On an unknown locale (for a prompt model) returns NULL and
 // sets the context's last error. parakeet_capi_transcribe_path delegates here
 // with the model default.
 char* parakeet_capi_transcribe_path_lang(parakeet_ctx* ctx, const char* wav_path,
@@ -216,6 +219,14 @@ int parakeet_capi_transcribe_pcm_batch_lang(parakeet_ctx* ctx,
 // error.
 char* parakeet_capi_transcribe_path_json(parakeet_ctx* ctx, const char* wav_path,
                                          int decoder);
+
+// Like parakeet_capi_transcribe_path_json but selects the language (additive;
+// no ABI bump). `target_lang` as in parakeet_capi_transcribe_path_lang: a
+// prompt locale for nemotron, or a language code ("ta", "hi", ...) for a
+// multilingual multi-softmax model (IndicConformer, docs/indicconformer.md);
+// NULL / "" = the model default.
+char* parakeet_capi_transcribe_path_json_lang(parakeet_ctx* ctx, const char* wav_path,
+                                              int decoder, const char* target_lang);
 
 // Like parakeet_capi_transcribe_path_json, with the optional word filter
 // (additive; no ABI bump). `options_json` is a flat JSON object, or NULL / "" for

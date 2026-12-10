@@ -27,6 +27,17 @@ struct MelKernel {
     // Unified checkpoints (GGUF parakeet.unified.valid_length): the encoder gets
     // only the seq_len = floor(samples/hop) frames that NeMo passes as `length`.
     bool valid_length_ = false;
+    // STFT center padding (GGUF parakeet.preprocessor.pad_mode): false pads
+    // n_fft/2 zeros on each side (NeMo's pad_mode="constant"), true mirrors the
+    // signal (torch "reflect", older NeMo, e.g. IndicConformer).
+    bool reflect_pad_ = false;
+    // Valid frame count for normalisation and masking. Current NeMo:
+    // floor(S/hop). Older NeMo (parakeet.preprocessor.seq_len_plus_one, e.g.
+    // IndicConformer): floor(S/hop) + 1, which is every STFT frame.
+    bool seq_len_plus_one_ = false;
+    int valid_frames(int S) const { return S > 0 ? S / hop_ + (seq_len_plus_one_ ? 1 : 0) : 0; }
+    // x (S samples) -> [S + n_fft] center-padded signal, per reflect_pad_.
+    void center_pad(const std::vector<double>& x, std::vector<double>& padded) const;
     std::vector<float> window_;  // [n_fft] (centered-padded Hann from GGUF)
     std::vector<float> fb_;      // [n_mels, n_bins] row-major (fb_[m*n_bins + b])
 
@@ -39,6 +50,14 @@ struct MelKernel {
     std::vector<float>   fb_nz_val_;   // weight per nonzero entry
     std::vector<int32_t> fb_nz_off_;   // [n_mels+1] prefix offsets into the above
 };
+
+// STFT center padding: x (S samples) -> [S + 2*pad], the signal at [pad, pad+S).
+// reflect=false pads zeros (torch pad_mode "constant"); reflect=true mirrors
+// without repeating the edge sample (torch "reflect"). torch refuses a reflect
+// pad >= S; here the mirroring then continues periodically (period 2*(S-1)),
+// which equals torch whenever torch accepts the input. S < 2 pads zeros.
+void center_pad_signal(const std::vector<double>& x, int pad, bool reflect,
+                       std::vector<double>& padded);
 
 // Keep the first `keep` frames of a row-major [n_mels, T] feature matrix.
 void trim_mel_frames(std::vector<float>& feats, int n_mels, int& T, int keep);

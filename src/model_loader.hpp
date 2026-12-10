@@ -62,6 +62,29 @@ struct PromptCfg {
     // paths so both reject typos identically (matches the C-API contract).
     int resolve_index_or_throw(const std::string& target_lang) const;
 };
+// Multi-softmax multilingual checkpoints (AI4Bharat IndicConformer). One shared
+// encoder, prediction net and global CTC head; one joint output layer per
+// language (joint.joint_net.2.<lang>.*). Each language owns `vocab` global
+// token ids plus the shared blank, and decoding runs in that language's own
+// (vocab + 1)-class space: local id i < vocab is global id token_ids[lang][i],
+// local id `vocab` is blank. present=false for every other model.
+struct MultiLangCfg {
+    bool present = false;
+    uint32_t vocab = 0;                              // tokens per language (blank excluded)
+    std::string default_lang;                        // "" = a language is required
+    std::vector<std::string> languages;              // e.g. "as", "bn", ..., "ta"
+    std::vector<std::vector<int32_t>> token_ids;     // [lang][vocab + 1] global ids (last = blank)
+    std::vector<std::vector<std::string>> pieces;    // [lang][vocab] pieces, by local id
+    int index_of(const std::string& lang) const {
+        for (size_t i = 0; i < languages.size(); ++i)
+            if (languages[i] == lang) return (int)i;
+        return -1;
+    }
+    // Resolve target_lang ("" -> default_lang) to a language index. THROWS
+    // std::runtime_error when it is empty with no default, or unknown (the
+    // message lists the valid codes).
+    int resolve_index_or_throw(const std::string& target_lang) const;
+};
 // Packed ternary encoder linears (moondream/parakeet-redux). present=false for
 // every other model; the encoder then uses ordinary <name>.weight tensors.
 struct TernaryCfg {
@@ -110,6 +133,7 @@ struct ParakeetConfig {
     StreamingCfg streaming;
     UnifiedCfg unified;     // present=false unless att_context_style is chunked_limited_with_rc
     PromptCfg prompt;       // prompt conditioning (present=false for non-prompt)
+    MultiLangCfg multilang; // per-language output heads (present=false otherwise)
     TernaryCfg ternary;     // present=false unless parakeet.ternary.present
     FiveValueCfg fivevalue; // present=false unless parakeet.fivevalue.present
     VadCfg vad;             // present=false unless parakeet.vad.present
@@ -117,11 +141,16 @@ struct ParakeetConfig {
     uint32_t sample_rate=16000, n_mels=0, n_fft=0, win_length=0, hop_length=0;
     float preemph=0.0f, mag_power=2.0f, log_zero_guard=0.0f;
     std::string normalize;
+    std::string pad_mode = "constant";   // STFT center padding: "constant" or "reflect"
+    bool seq_len_plus_one = false;       // valid mel frames = floor(S/hop) + 1 (older NeMo)
     // transducer (optional)
     uint32_t pred_hidden=0, pred_rnn_layers=0, joint_hidden=0;
     std::string joint_activation;
     std::vector<int32_t> tdt_durations;
     uint32_t max_symbols=10;  // greedy max symbols per frame (NeMo default 10)
+    // Embedding row fed at the first prediction step. -1 (default): NeMo's zero
+    // vector. IndicConformer feeds row 256 (parakeet.decoder.sos_id).
+    int32_t pred_sos_id=-1;
     // vocab
     uint32_t vocab_size=0, blank_id=0;
     std::vector<std::string> tokenizer_pieces;
@@ -207,6 +236,7 @@ public:
     std::shared_ptr<void>& ternary_store() const { return ternary_store_; }
 private:
     bool parse_config(const KvView& kv);
+    bool parse_multilang(const KvView& kv);
     mutable std::shared_ptr<void> ternary_store_;
     ParakeetConfig cfg_;
     gguf_context* gguf_ = nullptr;
