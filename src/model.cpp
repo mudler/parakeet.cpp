@@ -183,6 +183,16 @@ size_t Model::pool_working_set_bytes() const {
     return p ? p->working_set_bytes() : 0;
 }
 
+Model::DecoderObjects::DecoderObjects(const ModelLoader& ml) : pred(ml) {
+    const MultiLangCfg& m = ml.config().multilang;
+    if (!m.present) {
+        joints.push_back(std::make_unique<Joint>(ml));
+        return;
+    }
+    for (const std::string& lang : m.languages)
+        joints.push_back(std::make_unique<Joint>(ml, "joint.joint_net.2." + lang));
+}
+
 const Model::DecoderObjects& Model::decoder_objects() const {
     std::call_once(decoder_once_, [this]() {
         decoder_ = std::make_unique<DecoderObjects>(loader_);
@@ -195,6 +205,12 @@ const Model::DecoderObjects& Model::decoder_objects() const {
 static int safe_mel_window(const pk::ParakeetConfig& cfg);
 static int subsampling_tile_for(const pk::ParakeetConfig& cfg,
                                 const pk::ModelLoader& ml, int T_max);
+
+int Model::resolve_lang_index(const std::string& target_lang) const {
+    const ParakeetConfig& cfg = loader_.config();
+    if (!cfg.multilang.present) return -1;
+    return cfg.multilang.resolve_index_or_throw(target_lang);
+}
 
 int Model::resolve_prompt_index(const std::string& target_lang) const {
     const ParakeetConfig& cfg = loader_.config();
@@ -274,12 +290,19 @@ static EncodedAudio encode_16k(const ModelLoader& loader,
     return encoded;
 }
 
+// Token pieces for decoding: the language's own pieces for a multilingual
+// multi-softmax model (li from Model::resolve_lang_index), else the GGUF's.
+static const std::vector<std::string>& pieces_of(const ModelLoader& l, int li) {
+    const MultiLangCfg& m = l.config().multilang;
+    return (m.present && li >= 0) ? m.pieces[(size_t)li] : l.tokenizer_pieces();
+}
+
 // Decode one item's encoder output (row-major [d_model, Tout], channels-first)
 // into a transcript. Mirrors the tail of transcribe_16k exactly.
 static std::string decode_enc_out(const ModelLoader& loader,
                                   const PredictionNet* dpred, const Joint* djoint,
                                   const std::vector<float>& enc_out,
-                                  int d_model, int Tout, bool use_tdt) {
+                                  int d_model, int Tout, bool use_tdt, int li) {
     const ParakeetConfig& cfg = loader.config();
     if (use_tdt) {
         std::vector<float> enc_row((size_t)Tout * d_model);
@@ -296,14 +319,14 @@ static std::string decode_enc_out(const ModelLoader& loader,
         else
             ids = rnnt_greedy(pred, joint, enc_row, Tout, d_model,
                               (int)cfg.blank_id, max_symbols);
-        return detokenize(loader.tokenizer_pieces(), strip_special_tokens(loader.tokenizer_pieces(), ids));
+        return detokenize(pieces_of(loader, li), strip_special_tokens(pieces_of(loader, li), ids));
     } else {
-        CTCDecoder ctc(loader);
+        CTCDecoder ctc(loader, li);
         std::vector<float> logits; int vocab_plus_1 = 0;
         ctc.forward(enc_out, d_model, Tout, logits, vocab_plus_1);
         std::vector<int32_t> ids = ctc_greedy(logits, Tout, vocab_plus_1,
                                               (int)cfg.blank_id);
-        return detokenize(loader.tokenizer_pieces(), strip_special_tokens(loader.tokenizer_pieces(), ids));
+        return detokenize(pieces_of(loader, li), strip_special_tokens(pieces_of(loader, li), ids));
     }
 }
 
@@ -313,6 +336,7 @@ std::string Model::transcribe_16k(const std::vector<float>& pcm16k,
     PoolLease lease(pool_snapshot());
     const ParakeetConfig& cfg = loader_.config();
     const int prompt_index = resolve_prompt_index(target_lang);
+    const int li = resolve_lang_index(target_lang);  // -1 unless multilingual
     EncodedAudio encoded = encode_16k(loader_, pcm16k, prompt_index);
 
     // Decide which head to use.
@@ -321,9 +345,9 @@ std::string Model::transcribe_16k(const std::vector<float>& pcm16k,
 
     return decode_enc_out(loader_,
                           use_tdt ? &decoder_objects().pred : nullptr,
-                          use_tdt ? &decoder_objects().joint : nullptr,
+                          use_tdt ? &decoder_objects().joint(li) : nullptr,
                           encoded.channels_first,
-                          encoded.d_model, encoded.frames, use_tdt);
+                          encoded.d_model, encoded.frames, use_tdt, li);
 }
 
 void Model::transcribe_16k_ctc_logits(const std::vector<float>& pcm16k,
@@ -333,6 +357,7 @@ void Model::transcribe_16k_ctc_logits(const std::vector<float>& pcm16k,
     PoolLease lease(pool_snapshot());
     const ParakeetConfig& cfg = loader_.config();
     const int prompt_index = resolve_prompt_index(target_lang);
+    const int li = resolve_lang_index(target_lang);  // -1 unless multilingual
 
     // 1. Log-mel front end -> feats [n_mels, T]. Mirrors transcribe_16k exactly.
     std::vector<float> feats;
@@ -373,7 +398,7 @@ void Model::transcribe_16k_ctc_logits(const std::vector<float>& pcm16k,
     // 3. CTC head only — always, regardless of the model's preferred decoder.
     //    Throws std::runtime_error (from ctc_head_tensor, via CTCDecoder::forward)
     //    if the model has no CTC head, e.g. a TDT/RNNT-only streaming model.
-    CTCDecoder ctc(loader_);
+    CTCDecoder ctc(loader_, li);
     ctc.forward(enc_out, d_model, Tout, logits, vocab_plus_1);
     T = Tout;
 }
@@ -627,6 +652,7 @@ std::vector<std::string> Model::transcribe_16k_batch(
     PoolLease lease(pool_snapshot());
     const ParakeetConfig& cfg = loader_.config();
     const int prompt_index = resolve_prompt_index(target_lang);
+    const int li = resolve_lang_index(target_lang);  // -1 unless multilingual
     const bool use_tdt = (decoder == Decoder::kTDT)
         || (decoder == Decoder::kDefault && arch_prefers_tdt(cfg.arch));
 
@@ -661,21 +687,21 @@ std::vector<std::string> Model::transcribe_16k_batch(
         std::vector<int> Ts;
         batch_enc_to_row_major(enc_outs, valid_Tout, d_model, encs, Ts);
         const PredictionNet& pred  = decoder_objects().pred;
-        const Joint&         joint = decoder_objects().joint;
+        const Joint&         joint = decoder_objects().joint(li);
         std::vector<std::vector<int32_t>> ids;
         pk::transducer_greedy_batch(pred, joint, encs, Ts, d_model,
                                     cfg.tdt_durations, (int)cfg.blank_id,
                                     (int)cfg.max_symbols, ids, nullptr);
         for (int b = 0; b < mb.B; ++b)
-            outs[b] = detokenize(loader_.tokenizer_pieces(),
-                                 strip_special_tokens(loader_.tokenizer_pieces(), ids[b]));
+            outs[b] = detokenize(pieces_of(loader_, li),
+                                 strip_special_tokens(pieces_of(loader_, li), ids[b]));
     } else {
         // CTC stays per-item (no autoregressive decode to batch).
         for (int b = 0; b < mb.B; ++b)
             outs[b] = decode_enc_out(loader_,
                                    use_tdt ? &decoder_objects().pred : nullptr,
-                                   use_tdt ? &decoder_objects().joint : nullptr,
-                                   enc_outs[b], d_model, valid_Tout[b], use_tdt);
+                                   use_tdt ? &decoder_objects().joint(li) : nullptr,
+                                   enc_outs[b], d_model, valid_Tout[b], use_tdt, li);
     }
     return outs;
 }
@@ -699,7 +725,7 @@ std::vector<std::string> Model::transcribe_pcm_batch(
 static Transcription decode_enc_out_with_timestamps(
         const ModelLoader& loader, const PredictionNet* dpred, const Joint* djoint,
         const std::vector<float>& enc_out,
-        int d_model, int Tout, bool use_tdt, float frame_sec) {
+        int d_model, int Tout, bool use_tdt, float frame_sec, int li) {
     const ParakeetConfig& cfg = loader.config();
     Transcription result;
     std::vector<TokenInfo> toks;
@@ -718,7 +744,7 @@ static Transcription decode_enc_out_with_timestamps(
             rnnt_greedy(pred, joint, enc_row, Tout, d_model,
                         (int)cfg.blank_id, max_symbols, &toks);
     } else {
-        CTCDecoder ctc(loader);
+        CTCDecoder ctc(loader, li);
         std::vector<float> logits; int vocab_plus_1 = 0;
         ctc.forward(enc_out, d_model, Tout, logits, vocab_plus_1);
         ctc_greedy(logits, Tout, vocab_plus_1, (int)cfg.blank_id, &toks);
@@ -734,8 +760,8 @@ static Transcription decode_enc_out_with_timestamps(
     std::vector<int32_t> ids;
     ids.reserve(toks.size());
     for (const TokenInfo& ti : toks) ids.push_back(ti.id);
-    result.text   = detokenize(loader.tokenizer_pieces(), strip_special_tokens(loader.tokenizer_pieces(), ids));
-    result.words  = group_words(toks, loader.tokenizer_pieces(), frame_sec);
+    result.text   = detokenize(pieces_of(loader, li), strip_special_tokens(pieces_of(loader, li), ids));
+    result.words  = group_words(toks, pieces_of(loader, li), frame_sec);
     result.tokens = std::move(toks);
     return result;
 }
@@ -746,6 +772,7 @@ Transcription Model::transcribe_16k_with_timestamps(
     PoolLease lease(pool_snapshot());
     const ParakeetConfig& cfg = loader_.config();
     const int prompt_index = resolve_prompt_index(target_lang);
+    const int li = resolve_lang_index(target_lang);  // -1 unless multilingual
 
     // frame_sec = hop_length * subsampling_factor / sample_rate (= 0.08 s here).
     // This is NeMo's window_stride * subsampling_factor (window_stride =
@@ -759,8 +786,8 @@ Transcription Model::transcribe_16k_with_timestamps(
 
     Transcription result = decode_enc_out_with_timestamps(
         loader_, use_tdt ? &decoder_objects().pred : nullptr,
-        use_tdt ? &decoder_objects().joint : nullptr, encoded.channels_first, encoded.d_model, encoded.frames,
-        use_tdt, frame_sec);
+        use_tdt ? &decoder_objects().joint(li) : nullptr, encoded.channels_first, encoded.d_model, encoded.frames,
+        use_tdt, frame_sec, li);
     return result;
 }
 
@@ -775,6 +802,7 @@ std::vector<Transcription> Model::transcribe_16k_grouped(
     PoolLease lease(pool_snapshot());
     const ParakeetConfig& cfg = loader_.config();
     const int prompt_index = resolve_prompt_index(target_lang);
+    const int li = resolve_lang_index(target_lang);  // -1 unless multilingual
     const float frame_sec =
         (float)cfg.hop_length * (float)cfg.subsampling_factor / (float)cfg.sample_rate;
     const bool use_tdt = (decoder == Decoder::kTDT)
@@ -792,10 +820,10 @@ std::vector<Transcription> Model::transcribe_16k_grouped(
                 const EncodedAudio& e = enc[i - g0];
                 if (with_timestamps)
                     outs[i] = decode_enc_out_with_timestamps(loader_, nullptr, nullptr, e.channels_first,
-                                                             e.d_model, e.frames, false, frame_sec);
+                                                             e.d_model, e.frames, false, frame_sec, li);
                 else
                     outs[i].text = decode_enc_out(loader_, nullptr, nullptr, e.channels_first,
-                                                  e.d_model, e.frames, false);
+                                                  e.d_model, e.frames, false, li);
             }
             continue;
         }
@@ -809,16 +837,16 @@ std::vector<Transcription> Model::transcribe_16k_grouped(
         batch_enc_to_row_major(chans, frames, d_model, encs, Ts);
         std::vector<std::vector<int32_t>> ids;
         std::vector<std::vector<TokenInfo>> toks;
-        pk::transducer_greedy_batch(decoder_objects().pred, decoder_objects().joint, encs, Ts, d_model,
+        pk::transducer_greedy_batch(decoder_objects().pred, decoder_objects().joint(li), encs, Ts, d_model,
                                     cfg.tdt_durations, (int)cfg.blank_id, (int)cfg.max_symbols, ids,
                                     with_timestamps ? &toks : nullptr);
         for (size_t i = g0; i < g1; ++i) {
             const size_t k = i - g0;
             Transcription& r = outs[i];
-            r.text = detokenize(loader_.tokenizer_pieces(),
-                                strip_special_tokens(loader_.tokenizer_pieces(), ids[k]));
+            r.text = detokenize(pieces_of(loader_, li),
+                                strip_special_tokens(pieces_of(loader_, li), ids[k]));
             if (with_timestamps) {
-                r.words = group_words(toks[k], loader_.tokenizer_pieces(), frame_sec);
+                r.words = group_words(toks[k], pieces_of(loader_, li), frame_sec);
                 r.tokens = std::move(toks[k]);
             }
         }
@@ -832,6 +860,7 @@ std::vector<Transcription> Model::transcribe_16k_batch_with_timestamps(
     PoolLease lease(pool_snapshot());
     const ParakeetConfig& cfg = loader_.config();
     const int prompt_index = resolve_prompt_index(target_lang);
+    const int li = resolve_lang_index(target_lang);  // -1 unless multilingual
     const float frame_sec =
         (float)cfg.hop_length * (float)cfg.subsampling_factor / (float)cfg.sample_rate;
     const bool use_tdt = (decoder == Decoder::kTDT)
@@ -865,7 +894,7 @@ std::vector<Transcription> Model::transcribe_16k_batch_with_timestamps(
         std::vector<int> Ts;
         batch_enc_to_row_major(enc_outs, valid_Tout, d_model, encs, Ts);
         const PredictionNet& pred  = decoder_objects().pred;
-        const Joint&         joint = decoder_objects().joint;
+        const Joint&         joint = decoder_objects().joint(li);
         std::vector<std::vector<int32_t>> ids;
         std::vector<std::vector<TokenInfo>> toks;
         pk::transducer_greedy_batch(pred, joint, encs, Ts, d_model,
@@ -875,9 +904,9 @@ std::vector<Transcription> Model::transcribe_16k_batch_with_timestamps(
         // transducer tail does.
         for (int b = 0; b < mb.B; ++b) {
             Transcription& result = outs[b];
-            result.text   = detokenize(loader_.tokenizer_pieces(),
-                                       strip_special_tokens(loader_.tokenizer_pieces(), ids[b]));
-            result.words  = group_words(toks[b], loader_.tokenizer_pieces(), frame_sec);
+            result.text   = detokenize(pieces_of(loader_, li),
+                                       strip_special_tokens(pieces_of(loader_, li), ids[b]));
+            result.words  = group_words(toks[b], pieces_of(loader_, li), frame_sec);
             result.tokens = std::move(toks[b]);
         }
     } else {
@@ -885,7 +914,7 @@ std::vector<Transcription> Model::transcribe_16k_batch_with_timestamps(
         for (int b = 0; b < mb.B; ++b)
             outs[b] = decode_enc_out_with_timestamps(
                 loader_, use_tdt ? &decoder_objects().pred : nullptr,
-                use_tdt ? &decoder_objects().joint : nullptr, enc_outs[b], d_model, valid_Tout[b], use_tdt, frame_sec);
+                use_tdt ? &decoder_objects().joint(li) : nullptr, enc_outs[b], d_model, valid_Tout[b], use_tdt, frame_sec, li);
     }
     return outs;
 }
@@ -910,6 +939,7 @@ std::vector<NBestTranscription> Model::transcribe_16k_nbest(
     const ParakeetConfig& cfg = loader_.config();
 
     const int prompt_index = resolve_prompt_index(target_lang);
+    const int li = resolve_lang_index(target_lang);  // -1 unless multilingual
     EncodedAudio encoded = encode_16k(loader_, pcm16k, prompt_index);
 
     std::vector<float> enc_row(
@@ -920,7 +950,7 @@ std::vector<NBestTranscription> Model::transcribe_16k_nbest(
                 encoded.channels_first[(size_t)c * encoded.frames + t];
 
     const PredictionNet& pred  = decoder_objects().pred;
-    const Joint&         joint = decoder_objects().joint;
+    const Joint&         joint = decoder_objects().joint(li);
     std::vector<TdtBeamHypothesis> beam = tdt_beam_search(
         pred, joint, enc_row, encoded.frames, encoded.d_model,
         cfg.tdt_durations, (int)cfg.blank_id,
@@ -936,8 +966,8 @@ std::vector<NBestTranscription> Model::transcribe_16k_nbest(
 
         NBestTranscription item;
         item.text = detokenize(
-            loader_.tokenizer_pieces(),
-            strip_special_tokens(loader_.tokenizer_pieces(), ids));
+            pieces_of(loader_, li),
+            strip_special_tokens(pieces_of(loader_, li), ids));
         item.tokens = std::move(hyp.tokens);
         item.score = hyp.score;
         item.normalized_score = hyp.normalized_score;

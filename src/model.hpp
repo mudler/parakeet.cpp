@@ -87,6 +87,13 @@ public:
     // on an unknown locale for a prompt model (message lists a few valid keys).
     int resolve_prompt_index(const std::string& target_lang) const;
 
+    // Resolve a target_lang to the language index of a multi-softmax
+    // multilingual model (IndicConformer: "ta", "hi", ...). Empty -> the model
+    // default language. Returns -1 for every other model (target_lang is then
+    // left to resolve_prompt_index). Throws std::runtime_error for an unknown
+    // language, or an empty one when the model has no default.
+    int resolve_lang_index(const std::string& target_lang) const;
+
     // Transcribe a batch of mono float PCM clips. Each is resampled to 16 kHz if
     // needed, then all run through the batched encoder; decode is per item.
     // Returns one transcript per input, in order.
@@ -266,10 +273,13 @@ private:
     // utterance. PredictionNet and Joint are read-only after construction
     // (the embedding table is filled once under a std::once_flag), so
     // concurrent decodes may share them. Only valid for transducer models.
+    // A multi-softmax multilingual model (config().multilang) has one Joint per
+    // language (its own output layer); every other model has exactly one.
     struct DecoderObjects {
         PredictionNet pred;
-        Joint         joint;
-        explicit DecoderObjects(const ModelLoader& ml) : pred(ml), joint(ml) {}
+        std::vector<std::unique_ptr<Joint>> joints;
+        explicit DecoderObjects(const ModelLoader& ml);
+        const Joint& joint(int lang_index) const { return *joints[lang_index < 0 ? 0 : (size_t)lang_index]; }
     };
     const DecoderObjects& decoder_objects() const;
 

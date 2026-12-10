@@ -230,6 +230,14 @@ static int cmd_info(int argc, char** argv) {
     std::printf("  subsampling     : x%u (ch=%u)\n", c.subsampling_factor, c.subsampling_conv_channels);
     std::printf("  mel/n_fft/win/hop: %u / %u / %u / %u\n", c.n_mels, c.n_fft, c.win_length, c.hop_length);
     std::printf("  vocab/blank     : %u / %u\n", c.vocab_size, c.blank_id);
+    if (c.pad_mode != "constant") std::printf("  stft pad        : %s\n", c.pad_mode.c_str());
+    if (c.multilang.present) {
+        const pk::MultiLangCfg& m = c.multilang;
+        std::printf("  languages       : %zu (one joint head each, %u tokens + blank; pick with --lang)\n  ",
+                    m.languages.size(), m.vocab);
+        for (size_t i = 0; i < m.languages.size(); ++i) std::printf("%s%s", i ? " " : "", m.languages[i].c_str());
+        std::printf("\n  default language: %s\n", m.default_lang.empty() ? "(none: --lang required)" : m.default_lang.c_str());
+    }
     if (!c.tdt_durations.empty()) {
         std::printf("  tdt durations   : [");
         for (size_t i=0;i<c.tdt_durations.size();++i) std::printf("%s%d", i?",":"", c.tdt_durations[i]);
@@ -745,7 +753,7 @@ static int cmd_transcribe(int argc, char** argv) {
         if (decoder_str == "ctc") {
             dec = pk::Decoder::kCTC;
             dec_int = 1;
-        } else if (decoder_str == "tdt") {
+        } else if (decoder_str == "tdt" || decoder_str == "rnnt") {  // rnnt: the transducer head of an RNN-T model
             dec = pk::Decoder::kTDT;
             dec_int = 2;
         } else {
@@ -907,7 +915,8 @@ static int cmd_transcribe(int argc, char** argv) {
             std::fprintf(stderr, "parakeet-cli: failed to load model %s\n", model.c_str());
             return 1;
         }
-        char* j = parakeet_capi_transcribe_path_json(ctx, input.c_str(), dec_int);
+        // `lang` ("" -> model default) selects the language of a multilingual model.
+        char* j = parakeet_capi_transcribe_path_json_lang(ctx, input.c_str(), dec_int, lang.c_str());
         if (!j) {
             std::fprintf(stderr, "parakeet-cli: transcribe failed: %s\n",
                          parakeet_capi_last_error(ctx));
@@ -1265,7 +1274,7 @@ static int cmd_bench(int argc, char** argv) {
     if (!decoder_str.empty()) {
         if (decoder_str == "ctc") {
             dec = pk::Decoder::kCTC;
-        } else if (decoder_str == "tdt") {
+        } else if (decoder_str == "tdt" || decoder_str == "rnnt") {  // rnnt: the transducer head of an RNN-T model
             dec = pk::Decoder::kTDT;
         } else {
             std::fprintf(stderr,
@@ -1509,7 +1518,7 @@ static int cmd_bench_batch(int argc, char** argv) {
     if (!decoder_str.empty()) {
         if (decoder_str == "ctc") {
             dec = pk::Decoder::kCTC;
-        } else if (decoder_str == "tdt") {
+        } else if (decoder_str == "tdt" || decoder_str == "rnnt") {  // rnnt: the transducer head of an RNN-T model
             dec = pk::Decoder::kTDT;
         } else {
             std::fprintf(stderr,

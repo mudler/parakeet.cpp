@@ -20,6 +20,7 @@ A C++17/[ggml](https://github.com/ggml-org/ggml) port of NVIDIA's [NeMo](https:/
 
 Latest tagged release: **v0.5.0** (2026-08-01). Entries dated after it are on master, not in a release yet: build from source (see [Build](#build)) or use the `:latest` [Docker images](docs/docker.md).
 
+- 🇮🇳 **IndicConformer** (2026-12-10): AI4Bharat's 600M hybrid RNN-T/CTC model for 22 Indian languages, converted from its ONNX release, all languages in one GGUF, language chosen per request. Token-identical to the reference at F32 and F16 on CPU and CUDA. [docs](docs/indicconformer.md)
 - 🔊 **Phonon-2.5** (2026-10-24): Fermion Research's retrained 25-language and English-only versions of parakeet-tdt-0.6b-v3, as ordinary F16, Q8_0 and Q4_K files for any backend, or as a 242 MB packed file (CPU kernels, or expanded to dense weights on a GPU). [docs](docs/phonon.md)
 - 🧬 **Speaker embeddings from the C API** (2026-10-05): `parakeet_capi_speaker_embed_pcm` returns the voice embedding of a clip, from a standalone encoder or a bundle `voice` component. [docs](docs/speaker.md)
 - 🔏 **Speaker fingerprint** (2026-10-04): the speaker registry records which encoder made each voice print and refuses a model mismatch before naming. [docs](docs/diarization.md)
@@ -164,6 +165,7 @@ All models below are published as GGUF in [mudler/parakeet-cpp-gguf](https://hug
 | [parakeet-ultra](https://huggingface.co/moondream/parakeet-ultra) | TDT + VAD head | 0.6B | Moondream, from parakeet-tdt-0.6b-v3. CC-BY-4.0. Not NeMo-validated |
 | [parakeet-redux](https://huggingface.co/moondream/parakeet-redux) | TDT + VAD head | 0.6B | Moondream, ternary encoder. CPU only, offline only. CC-BY-4.0. Not NeMo-validated |
 | [Phonon-2.5](https://huggingface.co/FermionResearch/Phonon-2.5), [Phonon-2.5-English](https://huggingface.co/FermionResearch/Phonon-2.5-English) | TDT | 0.6B | Fermion Research, retrained from parakeet-tdt-0.6b-v3. 25 languages, or English only. The packed file is offline only; it runs on the CPU kernels, or is expanded to dense weights on a GPU. CC-BY-4.0. Not NeMo-validated, see [phonon.md](docs/phonon.md) |
+| [indic-conformer-600m-multilingual](https://huggingface.co/ai4bharat/indic-conformer-600m-multilingual) | hybrid RNNT+CTC, multi-softmax | 0.6B | AI4Bharat, 22 Indian languages in one file, language set with `--lang` (`ta`, `hi`, ...). Offline only. MIT. Not published here: convert it with `scripts/convert_indicconformer_to_gguf.py`. Validated against the HF ONNX reference, see [indicconformer.md](docs/indicconformer.md) |
 | [Silero VAD](https://github.com/snakers4/silero-vad) | VAD | 1.3 MB | MIT. 16 kHz and 8 kHz |
 | [CED](https://huggingface.co/mudler/ced-gguf) | sound events | 6 to 88 MB | 527 classes, from [ced.cpp](https://github.com/localai-org/ced.cpp). See [sound.md](docs/sound.md) |
 
@@ -302,6 +304,7 @@ VAD accuracy, speed and size, Silero against the Parakeet head against whisper.c
 | [ultra-redux.md](docs/ultra-redux.md) | The Moondream models: files, credits, dequantized Redux |
 | [ternary.md](docs/ternary.md) | Packed ternary format, kernels, limits, speed |
 | [phonon.md](docs/phonon.md) | Phonon-2.5: the container, conversion, parity, WER, the packed files |
+| [indicconformer.md](docs/indicconformer.md) | IndicConformer (22 Indian languages): conversion from ONNX, per-language heads, parity, speed |
 | [bundle.md](docs/bundle.md) | Bundle GGUF format, selection rules, licences, build and verify |
 | [diarization.md](docs/diarization.md) | Diarization, speaker-attributed ASR, encoder fingerprint, speed |
 | [speechlm-audio.md](docs/speechlm-audio.md) | Audio embeddings for the Nemotron 3.5 Transcribe speech LLM (encoder, speaker fusion, adapter) |
@@ -327,6 +330,7 @@ VAD accuracy, speed and size, Silero against the Parakeet head against whisper.c
 - **Ultra and Redux** are not NeMo-validated. Their parity is transcript-level against our own v3 path.
 - **The VAD head** in Ultra and Redux gives false alarms on audio without speech. Use Silero as an always-on gate. See [vad.md](docs/vad.md). The opt-in run gate (`--run-gate`, `--vad-run-gate`) removes most of the noise false alarms of the Redux head, not music.
 - **`transcribe --vad`** is offline and greedy decoding only. VAD-only files cannot transcribe.
+- **IndicConformer** is offline only (no `--stream`, not usable in `scene`) and needs a language per request. It was validated against AI4Bharat's ONNX reference on Tamil audio, not against NeMo. See [indicconformer.md](docs/indicconformer.md).
 - **Bundles:** `bench` and the streaming ASR modes do not take a bundle. No bundle was run on a GPU. See [bundle.md](docs/bundle.md).
 - **Speaker identification** was measured on one two-voice fixture. See [speaker.md](docs/speaker.md).
 - **Batching** does not apply to standalone CTC models. On CPU the batched decode step is bit-identical to single-clip decode; on GPU it agrees to about 1e-4, and the batched encoder is close to, not equal to, the single-clip one.

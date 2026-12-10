@@ -14,6 +14,13 @@ namespace pk {
 PredictionNet::PredictionNet(const ModelLoader& ml) : ml_(ml) {
     H_        = (int)ml.config().pred_hidden;
     vocab_p1_ = (int)ml.config().vocab_size + 1;
+    // The embedding may hold more rows than the decoding vocab: a multilingual
+    // multi-softmax model (IndicConformer) decodes 257 classes per language over
+    // a shared 5633-row table. Size from the tensor itself.
+    if (ggml_tensor* emb = ml.tensor("decoder.prediction.embed.weight"))
+        vocab_p1_ = (int)emb->ne[1];
+    sos_id_ = ml.config().pred_sos_id;
+    assert(sos_id_ < vocab_p1_ && "parakeet.decoder.sos_id out of range");
     n_layers_ = (int)ml.config().pred_rnn_layers;
     if (n_layers_ <= 0) n_layers_ = 1; // default to a single LSTM layer
     assert(H_ > 0 && "pred_hidden not set");
@@ -40,6 +47,8 @@ const float* PredictionNet::embed_table() const {
         pk::ensure_weights_realized(ml_);
         ggml_tensor* emb = ml_.tensor("decoder.prediction.embed.weight");
         assert(emb && "missing decoder.prediction.embed.weight");
+        assert((size_t)ggml_nbytes(emb) == (size_t)vocab_p1_ * H_ * sizeof(float) &&
+               "embedding table must be F32 [vocab_p1, H]");
         embed_host_.resize((size_t)vocab_p1_ * H_);
         ggml_backend_tensor_get(emb, embed_host_.data(), 0, ggml_nbytes(emb));
     });
@@ -68,9 +77,12 @@ void PredictionNet::step(int32_t token_id, bool is_sos,
 
     const float* embed_host = embed_table();
 
-    // Layer-0 input: zeros for SOS, else the embedding row for token_id.
+    // Layer-0 input: zeros for SOS (or row sos_id_ when the GGUF sets one), else
+    // the embedding row for token_id.
     std::vector<float> x0((size_t)H, 0.0f);
-    if (!is_sos) {
+    if (is_sos && sos_id_ >= 0) {
+        std::memcpy(x0.data(), embed_host + (size_t)sos_id_ * H, (size_t)H * sizeof(float));
+    } else if (!is_sos) {
         assert(token_id >= 0 && token_id < vocab_p1_ && "embedding id out of range");
         std::memcpy(x0.data(), embed_host + (size_t)token_id * H,
                     (size_t)H * sizeof(float));
@@ -143,7 +155,10 @@ void PredictionNet::step_batch(const std::vector<int32_t>& token_ids,
     // Layer-0 input [H*N]: zeros for SOS items, else the embedding row.
     std::vector<float> x0((size_t)H * N, 0.0f);
     for (int n = 0; n < N; ++n) {
-        if (!is_sos[n]) {
+        if (is_sos[n] && sos_id_ >= 0) {
+            std::memcpy(&x0[(size_t)n * H], embed_host + (size_t)sos_id_ * H,
+                        (size_t)H * sizeof(float));
+        } else if (!is_sos[n]) {
             assert(token_ids[n] >= 0 && token_ids[n] < vocab_p1_ && "embedding id out of range");
             std::memcpy(&x0[(size_t)n * H], embed_host + (size_t)token_ids[n] * H,
                         (size_t)H * sizeof(float));

@@ -26,6 +26,8 @@ MelKernel::MelKernel(const ModelLoader& ml) {
     log_guard_ = c.log_zero_guard;
     per_feature_ = (c.normalize == "per_feature");
     valid_length_ = c.unified.present && c.unified.valid_length;
+    reflect_pad_ = (c.pad_mode == "reflect");
+    seq_len_plus_one_ = c.seq_len_plus_one;
 
     // Realize first: on a device backend this swaps in device tensors and frees
     // the host context, so a tensor pointer taken before it would dangle.
@@ -157,6 +159,30 @@ void normalize_per_feature(std::vector<float>& feats, int n_mels, int T, int val
     }
 }
 
+void center_pad_signal(const std::vector<double>& x, int pad_, bool reflect,
+                       std::vector<double>& padded) {
+    const long long S = (long long)x.size();
+    const long long pad = pad_;
+    padded.assign((size_t)(S + 2 * pad), 0.0);
+    for (long long j = 0; j < S; ++j) padded[(size_t)(pad + j)] = x[(size_t)j];
+    if (!reflect || S < 2) return;
+    // torch reflect: x[-k] = x[k], x[S-1+k] = x[S-1-k] (edge not repeated).
+    const long long period = 2 * (S - 1);
+    auto mirror = [&](long long i) {
+        i %= period;
+        if (i < 0) i += period;
+        return i < S ? i : period - i;
+    };
+    for (long long k = 1; k <= pad; ++k) {
+        padded[(size_t)(pad - k)]         = x[(size_t)mirror(-k)];
+        padded[(size_t)(pad + S - 1 + k)] = x[(size_t)mirror(S - 1 + k)];
+    }
+}
+
+void MelKernel::center_pad(const std::vector<double>& x, std::vector<double>& padded) const {
+    center_pad_signal(x, n_fft_ / 2, reflect_pad_, padded);
+}
+
 void MelFrontend::compute(const std::vector<float>& samples,
                           std::vector<float>& feats, int& n_mels, int& T) const {
     if (samples.empty()) { n_mels = k_.n_mels_; T = 0; feats.clear(); return; }
@@ -176,8 +202,9 @@ void MelFrontend::compute(const std::vector<float>& samples,
     }
 
     // seq_len = floor(S / hop) (NeMo get_seq_len for center=True:
-    //   floor((S + n_fft//2*2 - n_fft) / hop) = floor(S / hop)).
-    const int seq_len = (S > 0) ? (S / hop_) : 0;
+    //   floor((S + n_fft//2*2 - n_fft) / hop) = floor(S / hop)); older NeMo
+    //   adds 1 (seq_len_plus_one), which keeps every frame.
+    const int seq_len = k_.valid_frames(S);
 
     // ----- Step 3: STFT with center=True -----
     // Reflect-pad n_fft//2 on each side, then frame with hop, apply the window,
@@ -188,11 +215,10 @@ void MelFrontend::compute(const std::vector<float>& samples,
     T = n_frames;
     n_mels = n_mels_;
 
-    // Zero-padded signal. NeMo's stft uses pad_mode="constant" (features.py),
-    // so center=True pads n_fft//2 ZEROS on each side (not reflection).
-    // The original signal sits at [pad, pad+S); everything else is 0.
-    std::vector<double> padded((size_t)padded_len, 0.0);
-    for (int j = 0; j < S; ++j) padded[pad + j] = x[j];
+    // Center-padded signal: the original sits at [pad, pad+S). NeMo's stft uses
+    // pad_mode="constant" (n_fft//2 ZEROS each side); reflect for older models.
+    std::vector<double> padded;
+    k_.center_pad(x, padded);
 
     // Power spectrum per frame: power[b][t] = (re^2 + im^2) (mag then ^mag_power).
     // We store frame-major scratch; mel is computed directly into feats.

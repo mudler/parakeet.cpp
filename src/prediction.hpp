@@ -94,7 +94,8 @@ public:
 private:
     const ModelLoader& ml_;
     int H_;       // pred_hidden
-    int vocab_p1_; // vocab + 1 (embedding rows)
+    int vocab_p1_; // embedding rows (vocab + 1, or more for a shared multilingual table)
+    int sos_id_ = -1; // embedding row used for SOS; -1 = the zero vector (NeMo)
     int n_layers_; // pred_rnn_layers (stacked LSTM layers)
 
     // Returns the host-side embedding table, fetching it on first use.

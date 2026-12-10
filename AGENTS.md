@@ -119,6 +119,8 @@ scripts/             Python tooling
                        fermion_reader.py          , reader for the Phonon-2.5 five-value container (.bps.tar.zst, SHA-256 checks), numpy only
                        hf_phonon_reference.py, compare_hf_reference.py, transformers ParakeetForTDT reference dump of a Phonon release and the comparison with parakeet.cpp (docs/phonon.md)
                        slice_vad_gguf.py          , cut a VAD-only GGUF (parakeet.arch "vad") out of an Ultra or Redux GGUF
+                       convert_indicconformer_to_gguf.py, AI4Bharat IndicConformer ONNX release (assets/) -> one multilingual GGUF, no NeMo needed (docs/indicconformer.md)
+                       indicconformer_reference.py, ONNX reference transcriber for IndicConformer (JSONL; --tsv manifest for test_transcribe_indicconformer; --dump mel/encoder)
                        gen_nemo_baseline.py        , NeMo intermediates -> baseline.gguf
                        gen_stream_baseline.py      , NeMo cache-aware streaming encode+decode -> stream baseline.gguf
                        gen_diar_baseline.py        , NeMo offline + streaming diarization -> diar baseline.gguf
@@ -145,6 +147,8 @@ tests/               ctest targets
                        test_transcribe_ctc.cpp , standalone CTC regression (model-dependent)
                        test_transcribe_rnnt.cpp, RNNT regression (model-dependent)
                        test_transcribe_eou.cpp , offline EOU model transcript + token ids (PARAKEET_TEST_GGUF_EOU)
+                       test_indicconformer_unit.cpp, reflect/constant STFT center padding, multilingual language resolution (model-independent)
+                       test_transcribe_indicconformer.cpp, IndicConformer RNN-T + CTC ids == ONNX reference per clip, batched == single, CTC width, language errors, C-API (PARAKEET_TEST_GGUF_INDIC + PARAKEET_TEST_INDIC_REF; _TOL for quantized files)
                        test_streaming_encoder.cpp, cache-aware streaming encoder == offline + NeMo
                        test_streaming_decode.cpp , streaming RNN-T tokens == NeMo cache-aware streaming
                        test_streaming_eou_reset.cpp, multi-utterance streaming: decoder resets on <EOU>, transcript == NeMo reset-on-EOU (issue #13; PARAKEET_TEST_BASELINE_EOU_RESET)
@@ -315,6 +319,21 @@ Optional GGUF flags, read into `ParakeetConfig`:
 - `parakeet.vad.present` (with `parakeet.vad.d_in/hidden/kernel/frame_sec`): the
   file carries `vad_head.*` tensors.
 
+## Multi-softmax multilingual GGUFs (IndicConformer)
+
+`parakeet.multilang.present` marks a model with one joint output layer per
+language (`joint.joint_net.2.<lang>.*`) over a shared encoder, prediction net
+and global CTC head. Every decode is in one language's own `vocab + 1` class
+space (local ids, blank = vocab): `Model::resolve_lang_index(target_lang)` picks
+the language, `DecoderObjects::joint(li)` the head, `CTCDecoder(loader, li)`
+gathers the language's rows of the CTC head, and `pieces_of(loader, li)` the
+pieces. A new decode path in `model.cpp` must take `li` the same way; code that
+builds a default `Joint(ml)` fails cleanly (it throws) on these files. The same
+files set `parakeet.decoder.sos_id` (embedding row at the first prediction
+step), `parakeet.preprocessor.pad_mode = "reflect"` and
+`parakeet.preprocessor.seq_len_plus_one` (all mel frames valid). See
+`docs/indicconformer.md`.
+
 ## Quantization policy
 
 See `docs/quantization.md` for the full policy. Summary:
@@ -347,7 +366,7 @@ The binary is at `build/examples/cli/parakeet-cli`.
 
 ```
 parakeet-cli info <model.gguf>
-parakeet-cli transcribe --model <model.gguf> --input <audio.wav> [--decoder ctc|tdt] [--stream] [--timestamps] [--json]
+parakeet-cli transcribe --model <model.gguf> --input <audio.wav> [--decoder ctc|tdt|rnnt] [--lang <code>] [--stream] [--timestamps] [--json]   # rnnt = tdt (transducer head)
 parakeet-cli quantize <in.gguf> <out.gguf> <type>
 parakeet-cli bench --model <m.gguf> --manifest <file> [--threads N] [--concurrency K] [--json <out>]   # K workers over a pool of K backends
 parakeet-cli transcribe --model <asr.gguf> --input <long.wav> --vad [--vad-model <silero.gguf>] [--vad-threshold F] [--vad-min-pause SEC] [--vad-min-speech SEC] [--vad-max-seg SEC]

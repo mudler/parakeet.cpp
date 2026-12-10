@@ -20,7 +20,11 @@ Subsampling::Subsampling(const ModelLoader& ml)
     conv_channels_ = (int)ml.config().subsampling_conv_channels;
     d_model_       = (int)ml.config().d_model;
     causal_        = ml.config().causal_downsampling;
-    trim_extra_frame_ = !(ml.config().unified.present && ml.config().unified.valid_length);
+    // Every mel frame is valid when the mel was already trimmed to its valid
+    // length (unified checkpoints) or when the preprocessor counts all STFT
+    // frames as valid (seq_len_plus_one, older NeMo, e.g. IndicConformer).
+    trim_extra_frame_ = !(ml.config().unified.present && ml.config().unified.valid_length)
+                        && !ml.config().seq_len_plus_one;
 }
 
 int Subsampling::valid_out_len(int T, int in_valid_frames) const {

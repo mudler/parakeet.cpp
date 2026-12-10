@@ -1,5 +1,6 @@
 #pragma once
 #include "model_loader.hpp"
+#include <string>
 #include <vector>
 
 namespace pk {
@@ -28,7 +29,9 @@ namespace pk {
 //   joint.joint_net.2.bias    ggml ne=[V_plus=1030]
 class Joint {
 public:
-    explicit Joint(const ModelLoader& ml);
+    // out_prefix names the output projection: "joint.joint_net.2" (default), or
+    // "joint.joint_net.2.<lang>" for one language head of a multi-softmax model.
+    explicit Joint(const ModelLoader& ml, const std::string& out_prefix = "joint.joint_net.2");
 
     // enc:  row-major [T, enc_hidden],  enc[t*enc_hidden + c]
     // pred: row-major [U, pred_hidden], pred[u*pred_hidden + h]
@@ -84,6 +87,7 @@ public:
 
 private:
     const ModelLoader& ml_;
+    std::string out_w_, out_b_;   // output projection tensor names
     int joint_hidden_;
     int vocab_size_;
     int num_durations_;

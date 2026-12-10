@@ -103,6 +103,8 @@ loader rejects a unified file whose presets are not `[L,C,R]` triples with
 | `parakeet.preprocessor.mag_power` | FLOAT32 | Spectrogram magnitude power | `featurizer.mag_power` | 2.0 |
 | `parakeet.preprocessor.normalize` | STRING | Feature normalization mode | `featurizer.normalize` | `per_feature` |
 | `parakeet.preprocessor.log_zero_guard` | FLOAT32 | Additive log zero-guard (default 2⁻²⁴) | `featurizer.log_zero_guard_value` | 5.96e-08 |
+| `parakeet.preprocessor.pad_mode` | STRING | STFT center padding, `constant` (default, current NeMo) or `reflect` (older NeMo). **IndicConformer only** (`reflect`) | preprocessor | (absent) |
+| `parakeet.preprocessor.seq_len_plus_one` | BOOL | Valid mel frames are `floor(samples/hop) + 1` (older NeMo): every frame is normalized and none is masked in the subsampling. Absent = `false`. **IndicConformer only** | preprocessor | (absent) |
 | `parakeet.vocab_size` | UINT32 | Tokenizer vocab size | `m.tokenizer.vocab_size` | 1024 |
 | `parakeet.blank_id` | UINT32 | Blank token id (always == vocab_size) | derived | 1024 |
 | `parakeet.tokenizer.pieces` | ARRAY\<STRING\> | SentencePiece pieces, index = token id (`▁` = leading space) | `tokenizer.ids_to_tokens([i])[0]` | len 1024 |
@@ -110,6 +112,11 @@ loader rejects a unified file whose presets are not `[L,C,R]` triples with
 | `parakeet.decoder.pred_rnn_layers` | UINT32 | RNNT prediction-net LSTM layers | `cfg.decoder.prednet.pred_rnn_layers` | 1 |
 | `parakeet.joint.joint_hidden` | UINT32 | Joint-net hidden size | `cfg.joint.jointnet.joint_hidden` | 640 |
 | `parakeet.joint.activation` | STRING | Joint-net activation | `cfg.joint.jointnet.activation` | `relu` |
+| `parakeet.decoder.sos_id` | INT32 | Embedding row fed at the first prediction step. Absent or `-1` = NeMo's zero vector. **IndicConformer only** (`256`) | HF reference | (absent) |
+| `parakeet.multilang.present` | BOOL | Multi-softmax multilingual model: one joint output layer per language (`joint.joint_net.2.<lang>.*`), decoding in each language's own `vocab + 1` classes. **IndicConformer only** | converter | (absent) |
+| `parakeet.multilang.languages` | ARRAY\<STRING\> | Language codes (`as`, `bn`, ..., `ur`) | `vocab.json` | (absent) |
+| `parakeet.multilang.token_ids` | ARRAY\<INT32\> | Per language, the `vocab + 1` global ids it owns (last = the global blank), concatenated. Rows of the global CTC head and indices into `parakeet.tokenizer.pieces` | `language_masks.json` | (absent) |
+| `parakeet.multilang.default_lang` | STRING | Language used when none is given; `""` = a language is required | `--default-lang` | (absent) |
 | `parakeet.tdt.durations` | ARRAY\<INT32\> | TDT duration buckets | `cfg.decoding.durations` (fallback `model_defaults.tdt_durations`) | `[0,1,2,3,4]` |
 
 **Effective preprocessor values:** restored configs frequently leave
@@ -117,6 +124,12 @@ loader rejects a unified file whose presets are not `[L,C,R]` triples with
 `FilterbankFeatures` defaults. The converter therefore reads the **instantiated**
 `m.preprocessor.featurizer` attributes (effective runtime values), not the raw
 cfg.
+
+IndicConformer (`ai4bharat/indic-conformer-600m-multilingual`) has its own
+converter, `scripts/convert_indicconformer_to_gguf.py`, because the checkpoint is
+released as ONNX graphs, not as a `.nemo` file. It recovers the NeMo tensor
+names from the ONNX node paths, writes the per-language heads and the keys
+marked **IndicConformer only** above; see [indicconformer.md](indicconformer.md).
 
 ## Arch detection (`parakeet.arch`)
 

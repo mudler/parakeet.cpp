@@ -35,6 +35,21 @@ if (json) { printf("%s\n", json); parakeet_capi_free_string(json); }
 ```
 `start`/`end`/`t` are in seconds; `conf` is the rescaled softmax probability of the emitted token in `(0,1]` (a word's `conf` is the `min` over its tokens). `frame_sec` is the encoder frame stride in seconds (`hop x subsampling / sample_rate`); multiply a frame-unit segment gap threshold (NeMo's `segment_gap_threshold`) by it to get the seconds gap between words when forming segments.
 
+## Language selection
+
+The `*_lang` functions take a `target_lang`: a prompt locale for the nemotron
+models (`"en"`, `"de"`, `"auto"`), or a language code for a multi-softmax
+multilingual model such as IndicConformer (`"ta"`, `"hi"`, ...; see
+[indicconformer.md](indicconformer.md)). NULL or `""` uses the model default;
+an IndicConformer file has none unless it was converted with `--default-lang`,
+so the call then fails with the list of codes in `parakeet_capi_last_error`.
+Single-language models ignore it.
+
+```c
+char *json = parakeet_capi_transcribe_path_json_lang(ctx, "clip.wav", 0, "ta");
+char *text = parakeet_capi_transcribe_pcm_lang(ctx, samples, n, 16000, 1 /*ctc*/, "hi");
+```
+
 ## Streaming (cache-aware EOU model)
 
 For `parakeet_realtime_eou_120m-v1`, a streaming session decodes 16 kHz mono f32 PCM as it arrives, returning newly-finalized text and signalling EOU/EOB events:

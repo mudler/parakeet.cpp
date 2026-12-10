@@ -633,6 +633,13 @@ extern "C" int parakeet_capi_transcribe_pcm_batch(parakeet_ctx* ctx,
 extern "C" char* parakeet_capi_transcribe_path_json(parakeet_ctx* ctx,
                                                     const char* wav_path,
                                                     int decoder) {
+    return parakeet_capi_transcribe_path_json_lang(ctx, wav_path, decoder, nullptr);
+}
+
+extern "C" char* parakeet_capi_transcribe_path_json_lang(parakeet_ctx* ctx,
+                                                         const char* wav_path,
+                                                         int decoder,
+                                                         const char* target_lang) {
     if (!ctx) return nullptr;
     if (!ctx->model) {
         ctx->last_error = ctx->diar
@@ -642,8 +649,9 @@ extern "C" char* parakeet_capi_transcribe_path_json(parakeet_ctx* ctx,
     }
     if (!wav_path)   { ctx->last_error = "wav_path is NULL"; return nullptr; }
     try {
-        pk::Transcription tr =
-            ctx->model->transcribe_path_with_timestamps(wav_path, to_decoder(decoder));
+        // NULL / "" -> model default language (ignored by single-language models).
+        pk::Transcription tr = ctx->model->transcribe_path_with_timestamps(
+            wav_path, to_decoder(decoder), target_lang ? target_lang : "");
         // frame_sec = hop_length * subsampling_factor / sample_rate (token "t").
         const pk::ParakeetConfig& cfg = ctx->model->config();
         const float frame_sec =
